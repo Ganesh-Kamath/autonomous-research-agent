@@ -316,7 +316,6 @@ class SarvamService:
                     reasoning_content=reasoning_content,
                     model=data.get("model", target_model),
                     usage=data.get("usage") or {},
-                    reasoning_content=reasoning_content,
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc

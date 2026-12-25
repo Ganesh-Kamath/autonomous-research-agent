@@ -154,7 +154,7 @@ async def test_sarvam_structured_falls_back_to_reasoning_content_when_content_em
             }
         ],
     }
-    post_mock = AsyncMock(return_value=mock_resp)
+    post_mock = AsyncMock(return_value=decision_resp)
     mock_client = _mock_httpx_client(post_mock)
 
     with patch("httpx.AsyncClient", return_value=mock_client):
