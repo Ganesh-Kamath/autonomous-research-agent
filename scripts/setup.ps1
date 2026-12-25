@@ -1,0 +1,34 @@
+<#
+.SYNOPSIS
+    Portable Windows setup script for the Autonomous Research & Intelligence Engine.
+#>
+$ErrorActionPreference = "Stop"
+
+Write-Host "=== Autonomous Research Agent Setup ===" -ForegroundColor Cyan
+
+if (-not (Test-Path ".venv")) {
+    if (Get-Command uv -ErrorAction SilentlyContinue) {
+        Write-Host "Creating .venv with uv (Python 3.12)..."
+        uv venv --python 3.12 .venv
+    } else {
+        Write-Host "Creating .venv with python..."
+        python -m venv .venv
+    }
+}
+
+Write-Host "Installing Python dependencies..."
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\pip.exe install -r requirements.txt
+
+Write-Host "Installing Playwright Chromium..."
+.\.venv\Scripts\playwright.exe install chromium
+
+if (-not (Test-Path ".env")) {
+    Copy-Item ".env.example" ".env"
+    Write-Host "Created .env from .env.example. Please configure SARVAM_API_KEY, SARVAM_MODEL, and optional DATABASE_URL." -ForegroundColor Yellow
+}
+
+Write-Host "Applying database migrations..."
+.\.venv\Scripts\alembic.exe upgrade head
+
+Write-Host "Setup complete! Run .\scripts\start.ps1 to launch the application." -ForegroundColor Green

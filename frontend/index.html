@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Research &amp; Intelligence Engine</title>
+  <link rel="stylesheet" href="/static/css/design-system.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark">AR</div>
+        <div>
+          <div class="brand-title">Research Engine</div>
+          <div class="brand-sub">Autonomous Intelligence</div>
+        </div>
+        <button class="icon-btn mobile-close" id="mobile-close-btn" aria-label="Close navigation">&times;</button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <button class="nav-item active" data-view="overview">Overview</button>
+        <button class="nav-item" data-view="new-research">New Research</button>
+        <button class="nav-item" data-view="history">Research History</button>
+        <button class="nav-item" data-view="sources">Sources</button>
+        <button class="nav-item" data-view="reports">Reports</button>
+        <button class="nav-item" data-view="handoffs">Agent Handoffs</button>
+        <button class="nav-item" data-view="browser">Browser Access</button>
+        <button class="nav-item" data-view="settings">Settings</button>
+      </nav>
+
+      <div class="sidebar-footer" id="sidebar-health">
+        <div class="health-row">
+          <span class="dot" id="health-dot"></span>
+          <span id="health-label">Connecting...</span>
+        </div>
+        <div class="health-meta" id="health-meta">Checking runtime</div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-menu" id="mobile-menu-btn" aria-label="Open navigation">&#9776;</button>
+          <h1 class="page-title" id="page-title">Overview</h1>
+        </div>
+        <div class="topbar-right" id="topbar-badges"></div>
+      </header>
+
+      <main class="content-area" id="app-content">
+        <div class="loading-state">Loading workspace...</div>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

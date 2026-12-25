@@ -1,0 +1,1 @@
+# Keeps browser_data/ directory in Git while ignoring all local browser profiles and session files.
