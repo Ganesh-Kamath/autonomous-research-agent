@@ -1,5 +1,7 @@
 """FastAPI application entrypoint for the Autonomous Research & Intelligence Engine."""
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -7,25 +9,62 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import update
 
 from backend.agent.manager import get_task_manager
 from backend.ai.sarvam import get_sarvam_service
 from backend.api import router as api_router
 from backend.browser.manager import get_browser_manager
 from backend.config import PROJECT_ROOT, get_settings
-from backend.database import close_db, init_db
+from backend.database import close_db, get_session_factory, init_db
+from backend.models.research import ResearchSession
 from backend.utils.logging import configure_logging
+
+logger = logging.getLogger(__name__)
+
+
+async def recover_interrupted_sessions() -> int:
+    """Mark orphaned 'running'/'started' sessions from a crashed process as 'interrupted'."""
+    factory = get_session_factory()
+    async with factory() as db:
+        result = await db.execute(
+            update(ResearchSession)
+            .where(ResearchSession.status.in_(["running", "started"]))
+            .values(status="interrupted")
+        )
+        await db.commit()
+        count = int(result.rowcount or 0)
+        if count:
+            logger.warning("Recovered %d orphaned running session(s) -> 'interrupted'.", count)
+        return count
+
+
+async def _browser_idle_reaper() -> None:
+    """Periodically shut down idle headless Chromium after ~5 minutes of inactivity."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await get_browser_manager().stop_if_idle(max_idle_seconds=300)
+        except Exception:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize database on startup and clean up tasks, browser & DB resources on shutdown."""
+    """Initialize database, recover interrupted sessions, and clean up resources on shutdown."""
     settings = get_settings()
     configure_logging(settings.log_level)
     await init_db()
+    await recover_interrupted_sessions()
+    reaper_task = asyncio.create_task(_browser_idle_reaper())
     try:
         yield
     finally:
+        reaper_task.cancel()
+        try:
+            await reaper_task
+        except asyncio.CancelledError:
+            pass
         await get_task_manager().shutdown_all()
         await get_browser_manager().stop()
         await get_sarvam_service().close()

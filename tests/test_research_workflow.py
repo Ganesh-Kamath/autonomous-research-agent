@@ -418,3 +418,28 @@ async def test_autonomous_loop_tool_visibility_observations_source_filtering_and
     assert res2["status"] == "partial"
 
     await close_db()
+
+
+@pytest.mark.asyncio
+async def test_startup_crash_recovery_marks_running_as_interrupted() -> None:
+    from backend.main import recover_interrupted_sessions
+
+    await init_db()
+    factory = get_session_factory()
+    async with factory() as db:
+        s_running = ResearchSession(title="Crashed", problem_statement="Was running", status="running")
+        s_done = ResearchSession(title="Done", problem_statement="Finished", status="completed")
+        db.add_all([s_running, s_done])
+        await db.commit()
+        r_id, d_id = s_running.id, s_done.id
+
+    recovered = await recover_interrupted_sessions()
+    assert recovered >= 1
+
+    async with factory() as db:
+        r_row = await db.get(ResearchSession, r_id)
+        d_row = await db.get(ResearchSession, d_id)
+        assert r_row is not None and r_row.status == "interrupted"
+        assert d_row is not None and d_row.status == "completed"
+
+    await close_db()
