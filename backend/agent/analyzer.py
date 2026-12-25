@@ -17,6 +17,7 @@ from backend.models.research import (
     ResearchFinding,
     ResearchQuestion,
     ResearchSession,
+    ResearchTask,
 )
 from backend.utils.security import sanitize_untrusted_text
 
@@ -289,13 +290,17 @@ class EvidenceAnalyzer:
             for e in evidences[:25]
         ]
 
+        cfg = session.config_json or {}
+        focus_areas = [str(f) for f in (cfg.get("focus_areas") or []) if f]
+        focus_str = ", ".join(focus_areas) if focus_areas else "general"
+
         execution = AgentExecution(
             session_id=session.id,
             agent_name="EvidenceAnalyzer",
             step_name="synthesize_and_verify",
             status="started",
             model_used=self.sarvam.model or None,
-            input_summary={"evidence_count": len(evidences)},
+            input_summary={"evidence_count": len(evidences), "focus_areas": focus_areas},
         )
         db.add(execution)
         await db.flush()
@@ -306,8 +311,8 @@ class EvidenceAnalyzer:
                     "role": "system",
                     "content": (
                         "You are an objective research analyst. Synthesize findings strictly from the "
-                        "provided evidence records. Cite ONLY exact URLs from the evidence. "
-                        "Separate verified facts from opinions/speculation, note contradictions, "
+                        "provided evidence records, prioritizing the user's focus areas. Cite ONLY exact URLs "
+                        "from the evidence. Separate verified facts from opinions/speculation, note contradictions, "
                         "and explicitly list unresolved gaps."
                     ),
                 },
@@ -315,13 +320,14 @@ class EvidenceAnalyzer:
                     "role": "user",
                     "content": (
                         f"Problem: {session.problem_statement}\n"
+                        f"Focus Areas: {focus_str}\n"
                         f"Questions: {[q.question_text for q in questions]}\n"
                         f"Evidence: {compact_evidence}"
                     ),
                 },
             ],
             response_model=SynthesisOutput,
-            max_tokens=1800,
+            max_tokens=2000,
         )
 
         ev_by_url = {e.url: e for e in evidences}
@@ -352,7 +358,51 @@ class EvidenceAnalyzer:
             db.add(finding)
             created_findings.append(finding)
 
+        # Update ResearchQuestion lifecycle (status, answer_summary, confidence_score)
+        ev_by_question: dict[UUID, list[EvidenceRecord]] = {}
+        for ev in evidences:
+            if ev.question_id is not None:
+                ev_by_question.setdefault(ev.question_id, []).append(ev)
+
+        for q in questions:
+            q_evs = ev_by_question.get(q.id, [])
+            if q_evs:
+                q_factors = compute_transparent_confidence(q_evs)
+                q.status = "answered"
+                q.confidence_score = q_factors.overall_score
+                q.answer_summary = "; ".join(
+                    f"{e.title[:80]} ({e.source_platform})" for e in q_evs[:3]
+                )
+            elif created_findings:
+                q.status = "partial"
+                q.confidence_score = round(
+                    sum(f.confidence_score for f in created_findings) / len(created_findings), 3
+                )
+                q.answer_summary = created_findings[0].summary[:300]
+
+        # Update ResearchTask lifecycle
+        tasks = list(
+            (
+                await db.execute(
+                    select(ResearchTask).where(ResearchTask.session_id == session.id)
+                )
+            ).scalars().all()
+        )
+        for task in tasks:
+            task_qs = [q for q in questions if q.task_id == task.id]
+            if task_qs and all(q.status == "answered" for q in task_qs):
+                task.status = "completed"
+                task.result_summary = f"Answered {len(task_qs)} research question(s)."
+            elif task_qs and any(q.status in ("answered", "partial") for q in task_qs):
+                task.status = "partial"
+                task.result_summary = "Partially investigated based on available evidence."
+            elif created_findings:
+                task.status = "completed"
+                task.result_summary = f"Synthesized {len(created_findings)} session finding(s)."
+
         execution.status = "completed"
+        raw_usage = getattr(self.sarvam, "last_usage", None)
+        execution.token_usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
         execution.output_summary = {
             "findings_count": len(created_findings),
             "gaps_count": len(synthesis.identified_gaps),

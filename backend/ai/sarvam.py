@@ -179,6 +179,7 @@ class SarvamService:
             reasoning_effort if reasoning_effort is not None else settings.sarvam_reasoning_effort
         ).strip().lower()
         self.default_max_tokens = settings.sarvam_max_tokens
+        self.last_usage: dict[str, Any] = {}
         self._client: httpx.AsyncClient | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -311,11 +312,13 @@ class SarvamService:
                 message_obj = choices[0].get("message") or {}
                 content = message_obj.get("content") or ""
                 reasoning_content = message_obj.get("reasoning_content") or ""
+                usage = data.get("usage") or {}
+                self.last_usage = usage
                 return SarvamChatResponse(
                     content=content,
                     reasoning_content=reasoning_content,
                     model=data.get("model", target_model),
-                    usage=data.get("usage") or {},
+                    usage=usage,
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc

@@ -70,6 +70,18 @@ class ResearchPlanner:
         db.add(execution)
         await db.flush()
 
+        cfg = dict(session.config_json or {})
+        raw_sources = cfg.get("target_sources") or []
+        allowed_sources = [str(s) for s in raw_sources if s] if isinstance(raw_sources, list) else []
+        focus_areas = [str(f) for f in (cfg.get("focus_areas") or []) if f]
+
+        allowed_list_str = (
+            ", ".join(allowed_sources)
+            if allowed_sources
+            else "google, reddit, github, youtube, linkedin, google_scholar, kaggle"
+        )
+        focus_str = ", ".join(focus_areas) if focus_areas else "general balanced coverage"
+
         try:
             plan = await self.sarvam.chat_structured(
                 messages=[
@@ -78,20 +90,33 @@ class ResearchPlanner:
                         "content": (
                             "You are an autonomous Deep Research Strategist. "
                             "1) Understand the problem domain, objectives, missing info, assumptions, and needed evidence. "
-                            "2) Decompose into adaptive research tracks (only include tracks relevant to the problem, "
-                            "such as user pain points, competitor/market analysis, technical feasibility, open-source "
+                            "2) Decompose into adaptive research tracks aligned with the user's focus areas "
+                            "(such as user pain points, competitor/market analysis, technical feasibility, open-source "
                             "implementations, academic research, datasets, or risks). "
-                            "3) For each track, create prioritised questions and select ONLY the most relevant sources "
-                            "from [google, reddit, github, youtube, linkedin, google_scholar, kaggle]."
+                            f"3) For each track, create prioritised questions and select ONLY from these authorised sources: [{allowed_list_str}]. "
+                            "Do not include sources outside that list."
                         ),
                     },
-                    {"role": "user", "content": session.problem_statement},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Problem Statement:\n{session.problem_statement}\n\n"
+                            f"Focus Areas: {focus_str}\n"
+                            f"Allowed Sources: [{allowed_list_str}]"
+                        ),
+                    },
                 ],
                 response_model=FullResearchPlan,
-                max_tokens=2000,
+                max_tokens=2200,
             )
 
+            allowed_set = set(allowed_sources)
             for track in plan.tracks:
+                if allowed_set:
+                    for pq in track.questions:
+                        filtered = [s for s in pq.target_sources if s in allowed_set]
+                        pq.target_sources = filtered if filtered else allowed_sources[:2]  # type: ignore[assignment]
+
                 task = ResearchTask(
                     session_id=session.id,
                     title=track.track_name[:255],
@@ -113,11 +138,12 @@ class ResearchPlanner:
                     )
                     db.add(q)
 
-            cfg = dict(session.config_json or {})
             cfg["research_plan"] = plan.model_dump()
             session.config_json = cfg
 
             execution.status = "completed"
+            raw_usage = getattr(self.sarvam, "last_usage", None)
+            execution.token_usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
             execution.output_summary = {
                 "track_count": len(plan.tracks),
                 "question_count": sum(len(t.questions) for t in plan.tracks),

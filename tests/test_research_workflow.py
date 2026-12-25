@@ -223,3 +223,191 @@ async def test_autonomous_loop_and_checkpoint_resumption() -> None:
     mock_tools.execute.assert_awaited_once()
 
     await close_db()
+
+
+@pytest.mark.asyncio
+async def test_autonomous_loop_tool_visibility_observations_source_filtering_and_lifecycle() -> None:
+    import json as _json
+    from sqlalchemy import select
+    from backend.ai.sarvam import SarvamOutputValidationError
+    from backend.models import AgentExecution, ResearchQuestion, ResearchTask
+
+    await init_db()
+    factory = get_session_factory()
+
+    async with factory() as db:
+        session = ResearchSession(
+            title="Source-Filtered Autonomous Session",
+            problem_statement="Evaluate Python web frameworks.",
+            config_json={
+                "target_sources": ["github"],
+                "focus_areas": ["performance", "security"],
+            },
+        )
+        db.add(session)
+        await db.commit()
+        await db.refresh(session)
+        sid = session.id
+
+    captured_prompts: list[dict] = []
+
+    async def fake_chat_structured(messages, response_model, **kwargs):
+        if response_model is FullResearchPlan:
+            return FullResearchPlan(
+                understanding=ProblemUnderstanding(domain="Web", objectives=["Compare frameworks"]),
+                tracks=[
+                    ResearchTrackPlan(
+                        track_name="GitHub Benchmarks",
+                        rationale="Check repos",
+                        questions=[
+                            PlannedQuestion(
+                                question_text="Which framework is fastest?",
+                                target_sources=["github", "reddit"],
+                                evidence_needed="benchmarks",
+                            )
+                        ],
+                    )
+                ],
+            )
+        if response_model is ToolDecision:
+            payload = _json.loads(messages[-1]["content"])
+            captured_prompts.append(payload)
+            if len(captured_prompts) == 1:
+                # Try unselected source first -> should be blocked by target_sources
+                return ToolDecision(
+                    action="call_tool",
+                    tool_name="web_search",
+                    tool_args={"query": "fastapi", "source": "reddit"},
+                    question_index=0,
+                    reasoning="Try reddit",
+                )
+            if len(captured_prompts) == 2:
+                return ToolDecision(
+                    action="call_tool",
+                    tool_name="investigate_github",
+                    tool_args={"repository": "tiangolo/fastapi"},
+                    question_index=0,
+                    followup_question="What is FastAPI's async overhead?",
+                    reasoning="Inspect github repo",
+                )
+            # Duplicate call -> skipped, then next iter finish
+            if len(captured_prompts) == 3:
+                return ToolDecision(
+                    action="call_tool",
+                    tool_name="investigate_github",
+                    tool_args={"repository": "tiangolo/fastapi"},
+                    question_index=0,
+                    reasoning="Duplicate",
+                )
+            return ToolDecision(action="finish", reasoning="Collected enough evidence")
+        return SynthesisOutput(
+            findings=[
+                SynthesizedFindingItem(
+                    title="FastAPI uses Starlette and Pydantic",
+                    summary="Confirmed via GitHub repository metadata.",
+                    supporting_urls=["https://github.com/tiangolo/fastapi"],
+                )
+            ],
+            identified_gaps=[],
+        )
+
+    mock_sarvam = MagicMock()
+    mock_sarvam.model = "mock-sarvam"
+    mock_sarvam.last_usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
+    mock_sarvam.chat_structured = AsyncMock(side_effect=fake_chat_structured)
+
+    mock_tools = MagicMock()
+    mock_tools.list_specs.return_value = [
+        {
+            "name": "web_search",
+            "description": "Search",
+            "input_schema": {
+                "properties": {
+                    "query": {"type": "string"},
+                    "source": {"type": "string", "enum": ["google", "reddit", "github"]},
+                },
+                "required": ["query"],
+            },
+        },
+        {
+            "name": "investigate_github",
+            "description": "Inspect GitHub",
+            "input_schema": {"properties": {"repository": {"type": "string"}}, "required": ["repository"]},
+        },
+        {
+            "name": "search_datasets",
+            "description": "Search Kaggle",
+            "input_schema": {"properties": {"query": {"type": "string"}}, "required": ["query"]},
+        },
+    ]
+    mock_tools.execute = AsyncMock(
+        return_value=ToolOutput(
+            ok=True,
+            tool_name="investigate_github",
+            data={
+                "ok": True,
+                "full_name": "tiangolo/fastapi",
+                "url": "https://github.com/tiangolo/fastapi",
+                "description": "FastAPI framework, high performance",
+                "stars": 80000,
+                "language": "Python",
+                "license": "MIT",
+            },
+        )
+    )
+
+    runner = AutonomousResearchRunner(sarvam=mock_sarvam, tools=mock_tools)
+    res = await runner.run_session(sid)
+    assert res["status"] == "completed"
+    # Only investigate_github executed once (reddit blocked, duplicate blocked)
+    mock_tools.execute.assert_awaited_once()
+
+    # Tool catalog filtered out search_datasets (kaggle not in target_sources) and filtered web_search enum
+    tool_names = [t["name"] for t in captured_prompts[0]["available_tools"]]
+    assert "search_datasets" not in tool_names
+    ws_tool = next(t for t in captured_prompts[0]["available_tools"] if t["name"] == "web_search")
+    assert ws_tool["parameters"]["source"]["enum"] == ["github"]
+
+    # Observation digest was passed into iteration 3
+    assert any(obs.get("tool") == "investigate_github" and obs.get("ok") for obs in captured_prompts[2]["recent_observations"])
+
+    # Verify task, question, and token_usage lifecycle updates
+    async with factory() as db:
+        tasks = (await db.execute(select(ResearchTask).where(ResearchTask.session_id == sid))).scalars().all()
+        questions = (await db.execute(select(ResearchQuestion).where(ResearchQuestion.session_id == sid))).scalars().all()
+        execs = (await db.execute(select(AgentExecution).where(AgentExecution.session_id == sid))).scalars().all()
+
+        assert all(t.status in ("completed", "partial") for t in tasks)
+        assert any(q.status == "answered" and q.confidence_score is not None for q in questions)
+        assert any("async overhead" in q.question_text for q in questions)
+        assert any((e.token_usage or {}).get("total_tokens") == 150 for e in execs)
+
+    # Now test partial recovery when decision fails after collecting evidence
+    async with factory() as db:
+        s2 = ResearchSession(title="Partial Recovery", problem_statement="Test partial synthesis")
+        db.add(s2)
+        await db.commit()
+        await db.refresh(s2)
+        sid2 = s2.id
+
+    call_count = 0
+
+    async def partial_chat_structured(messages, response_model, **kwargs):
+        nonlocal call_count
+        if response_model is FullResearchPlan:
+            return FullResearchPlan(
+                understanding=ProblemUnderstanding(domain="Test", objectives=["Test"]),
+                tracks=[ResearchTrackPlan(track_name="T", rationale="R", questions=[PlannedQuestion(question_text="Q?", target_sources=["github"], evidence_needed="e")])],
+            )
+        if response_model is ToolDecision:
+            call_count += 1
+            if call_count == 1:
+                return ToolDecision(action="call_tool", tool_name="investigate_github", tool_args={"repository": "tiangolo/fastapi"})
+            raise SarvamOutputValidationError("Bad JSON")
+        return SynthesisOutput(findings=[], identified_gaps=["Interrupted"])
+
+    mock_sarvam.chat_structured = AsyncMock(side_effect=partial_chat_structured)
+    res2 = await AutonomousResearchRunner(sarvam=mock_sarvam, tools=mock_tools).run_session(sid2)
+    assert res2["status"] == "partial"
+
+    await close_db()
