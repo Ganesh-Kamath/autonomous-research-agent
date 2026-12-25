@@ -6,10 +6,12 @@ $ErrorActionPreference = "Stop"
 
 Write-Host "=== Autonomous Research Agent Setup ===" -ForegroundColor Cyan
 
+$hasUv = [bool](Get-Command uv -ErrorAction SilentlyContinue)
+
 if (-not (Test-Path ".venv")) {
-    if (Get-Command uv -ErrorAction SilentlyContinue) {
+    if ($hasUv) {
         Write-Host "Creating .venv with uv (Python 3.12)..."
-        uv venv --python 3.12 .venv
+        uv venv --python 3.12 --seed .venv
     } else {
         Write-Host "Creating .venv with python..."
         python -m venv .venv
@@ -17,8 +19,12 @@ if (-not (Test-Path ".venv")) {
 }
 
 Write-Host "Installing Python dependencies..."
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\pip.exe install -r requirements.txt
+if ($hasUv) {
+    uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt
+} else {
+    .\.venv\Scripts\python.exe -m pip install --upgrade pip
+    .\.venv\Scripts\pip.exe install -r requirements.txt
+}
 
 Write-Host "Installing Playwright Chromium..."
 .\.venv\Scripts\playwright.exe install chromium

@@ -39,6 +39,7 @@ def get_engine() -> AsyncEngine:
             # Conservative pool sizing for Neon serverless & low-RAM dev machine
             engine_kwargs["pool_size"] = 5
             engine_kwargs["max_overflow"] = 5
+            engine_kwargs["pool_recycle"] = 300
 
         logger.info("Initializing database engine in mode=%s", settings.db_mode)
         _engine = create_async_engine(db_url, **engine_kwargs)

@@ -12,6 +12,15 @@ def test_validate_experiment_code_blocks_dangerous_imports() -> None:
     eval_violations = validate_experiment_code("eval('1+1')")
     assert any("eval" in v for v in eval_violations)
 
+    open_violations = validate_experiment_code("open('.env').read()")
+    assert any("open" in v for v in open_violations)
+
+    dunder_violations = validate_experiment_code("().__class__.__base__.__subclasses__()")
+    assert any("__class__" in v for v in dunder_violations)
+
+    io_violations = validate_experiment_code("import pandas as pd\npd.read_csv('https://evil.com/a.csv')")
+    assert any("read_csv" in v for v in io_violations)
+
 
 @pytest.mark.asyncio
 async def test_safe_experiment_runs_pandas_and_numpy(tmp_path) -> None:

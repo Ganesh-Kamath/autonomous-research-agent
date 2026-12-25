@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from pydantic import Field, field_validator
@@ -21,10 +21,14 @@ def _normalize_async_postgres_url(url: str) -> str:
         scheme = "postgresql+asyncpg"
 
     query_params = parse_qs(parsed.query, keep_blank_values=True)
+    # Strip psycopg2/libpq-only parameters that asyncpg rejects
+    for unsupported in ("channel_binding", "gssencmode", "target_session_attrs"):
+        query_params.pop(unsupported, None)
+
     # asyncpg expects `ssl=require` rather than `sslmode=require`
     if "sslmode" in query_params:
         ssl_val = query_params.pop("sslmode")[0]
-        if ssl_val in ("require", "verify-ca", "verify-full"):
+        if ssl_val in ("require", "verify-ca", "verify-full", "prefer"):
             query_params["ssl"] = ["require"]
     new_query = urlencode(query_params, doseq=True)
     return urlunparse(parsed._replace(scheme=scheme, query=new_query))
@@ -75,6 +79,11 @@ class Settings(BaseSettings):
     sarvam_base_url: str = "https://api.sarvam.ai/v2"
     sarvam_timeout_seconds: int = Field(default=45, ge=5, le=300)
     sarvam_max_retries: int = Field(default=2, ge=0, le=5)
+    sarvam_reasoning_effort: Literal["none", "low", "medium", "high", "max"] = "none"
+    sarvam_max_tokens: int = Field(default=2048, ge=256, le=16384)
+
+    # Optional external API tokens
+    github_token: str = ""
 
     # Browser Automation (Playwright Chromium, isolated from user's Chrome)
     browser_profile_dir: str = "browser_data/chromium_profile"
@@ -97,6 +106,13 @@ class Settings(BaseSettings):
     experiment_timeout_seconds: int = Field(default=15, ge=2, le=120)
     experiment_max_output_bytes: int = Field(default=500000, ge=10000, le=5000000)
     kaggle_max_download_mb: int = Field(default=25, ge=1, le=200)
+
+    @field_validator("sarvam_reasoning_effort", mode="before")
+    @classmethod
+    def normalize_reasoning_effort(cls, v: Any) -> str:
+        if v is None or str(v).strip() == "":
+            return "none"
+        return str(v).strip().lower()
 
     @field_validator("log_level")
     @classmethod

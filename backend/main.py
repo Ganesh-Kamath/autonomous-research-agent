@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.agent.manager import get_task_manager
+from backend.ai.sarvam import get_sarvam_service
 from backend.api import router as api_router
 from backend.browser.manager import get_browser_manager
 from backend.config import PROJECT_ROOT, get_settings
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
     finally:
         await get_task_manager().shutdown_all()
         await get_browser_manager().stop()
+        await get_sarvam_service().close()
         await close_db()
 
 
