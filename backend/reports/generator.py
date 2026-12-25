@@ -165,14 +165,40 @@ class ReportGenerator:
         else:
             lines.append("- No direct contradictions detected across collected sources.")
 
-        lines.extend(["", "## 14. Identified Gaps & Limitations"])
+        avg_conf = (sum(f.confidence_score for f in findings) / len(findings)) if findings else 0.0
+        platforms = sorted({e.source_platform for e in evidences})
+        lines.extend(
+            [
+                "",
+                "## 14. Confidence & Reliability",
+                f"- **Average Finding Confidence:** {avg_conf:.2f}",
+                f"- **Verified Multi-Source Findings:** {len(verified)} / {len(findings)}",
+                f"- **Source Diversity:** {len(platforms)} platform(s) ({', '.join(platforms) if platforms else 'none'})",
+            ]
+        )
+
+        lines.extend(["", "## 15. Research Gaps"])
         if gaps:
             for g in dict.fromkeys(gaps):
                 lines.append(f"- {g}")
         else:
             lines.append("- Explicit evidence gaps were not flagged or evidence is still preliminary.")
 
-        lines.extend(["", "## 15. Source Bibliography"])
+        lines.extend(["", "## 16. Recommendations"])
+        if verified:
+            for v in verified[:5]:
+                lines.append(f"- **{v.title}:** {v.summary}")
+        else:
+            lines.append("- Collect additional multi-source evidence before acting on preliminary claims.")
+
+        lines.extend(["", "## 17. Risks & Limitations"])
+        lines.append(
+            f"- Session completed with status `{session.status}`; external sources are subject to rate limits and access controls."
+        )
+        if gaps:
+            lines.append(f"- Unresolved gaps ({len(dict.fromkeys(gaps))}) may limit completeness.")
+
+        lines.extend(["", "## 18. Source Bibliography"])
         if evidences:
             for idx, ev in enumerate(evidences, 1):
                 lines.append(f"{idx}. [{ev.title or ev.url}]({ev.url}) — `{ev.source_platform}` ({ev.evidence_type})")
