@@ -23,6 +23,7 @@ class StatusResponse(BaseModel):
     browser: dict[str, Any]
     registered_sources: list[str]
     registered_tools: list[str]
+    stats: dict[str, int] = Field(default_factory=dict)
 
 
 class BrowserSetupRequest(BaseModel):

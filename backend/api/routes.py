@@ -60,14 +60,51 @@ async def health_check() -> HealthResponse:
 
 
 @router.get("/api/status", response_model=StatusResponse, tags=["system"])
-async def system_status() -> StatusResponse:
-    """Detailed runtime status of DB, Sarvam AI, browser profile, sources, and tools."""
+async def system_status(db: AsyncSession = Depends(get_db)) -> StatusResponse:
+    """Detailed runtime status of DB, Sarvam AI, browser profile, sources, tools, and DB counts."""
+    from sqlalchemy import func
+
     settings = get_settings()
     db_health = await check_db_health()
     sarvam = get_sarvam_service()
     browser = get_browser_manager()
     sources = get_source_registry()
     tools = get_tool_registry()
+
+    stats = {
+        "total_sessions": 0,
+        "completed_sessions": 0,
+        "active_sessions": 0,
+        "total_reports": 0,
+        "total_findings": 0,
+        "total_evidence": 0,
+    }
+    if db_health["ok"]:
+        try:
+            stats["total_sessions"] = int((await db.execute(select(func.count(ResearchSession.id)))).scalar() or 0)
+            stats["completed_sessions"] = int(
+                (
+                    await db.execute(
+                        select(func.count(ResearchSession.id)).where(ResearchSession.status == "completed")
+                    )
+                ).scalar()
+                or 0
+            )
+            stats["active_sessions"] = int(
+                (
+                    await db.execute(
+                        select(func.count(ResearchSession.id)).where(
+                            ResearchSession.status.in_(["running", "started", "paused", "interrupted"])
+                        )
+                    )
+                ).scalar()
+                or 0
+            )
+            stats["total_reports"] = int((await db.execute(select(func.count(ResearchReport.id)))).scalar() or 0)
+            stats["total_findings"] = int((await db.execute(select(func.count(ResearchFinding.id)))).scalar() or 0)
+            stats["total_evidence"] = int((await db.execute(select(func.count(EvidenceRecord.id)))).scalar() or 0)
+        except Exception:
+            pass
 
     return StatusResponse(
         app_name=settings.app_name,
@@ -77,6 +114,7 @@ async def system_status() -> StatusResponse:
         browser=browser.get_profile_status(),
         registered_sources=sources.list_keys(),
         registered_tools=tools.list_names(),
+        stats=stats,
     )
 
 

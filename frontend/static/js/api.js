@@ -28,13 +28,53 @@ export function esc(str) {
 
 export function statusBadge(status) {
   const s = String(status || "unknown").toLowerCase();
-  if (["completed", "authenticated", "accessible", "ok", "verified"].includes(s)) {
+  if (
+    [
+      "completed",
+      "authenticated",
+      "accessible",
+      "fallback_accessible",
+      "ok",
+      "verified",
+      "verified_fact",
+      "neon_postgres",
+      "sarvam_ready",
+      "configured",
+      "initialized",
+      "answered",
+    ].includes(s)
+  ) {
     return `<span class="badge ok">${esc(status)}</span>`;
   }
-  if (["running", "started", "resumed", "in_progress"].includes(s)) {
+  if (
+    [
+      "running",
+      "started",
+      "resumed",
+      "in_progress",
+      "sqlite_dev",
+    ].includes(s)
+  ) {
     return `<span class="badge info">${esc(status)}</span>`;
   }
-  if (["paused", "login_required", "pending", "created", "unknown"].includes(s)) {
+  if (
+    [
+      "paused",
+      "interrupted",
+      "partial",
+      "preliminary",
+      "login_required",
+      "pending",
+      "created",
+      "unknown",
+      "not_initialized",
+      "open",
+      "unverified",
+      "unverified_claim",
+      "community_opinion",
+      "conflicting_evidence",
+    ].includes(s)
+  ) {
     return `<span class="badge warn">${esc(status)}</span>`;
   }
   return `<span class="badge err">${esc(status)}</span>`;
@@ -52,7 +92,7 @@ export function showToast(message) {
 
 export function subscribeSessionEvents(sessionId, onEvent) {
   const source = new EventSource(`/api/research/sessions/${sessionId}/events`);
-  const types = ["started", "planning", "tool_call", "synthesizing", "completed", "failed", "paused", "cancelled"];
+  const types = ["started", "planning", "tool_call", "synthesizing", "completed", "partial", "failed", "paused", "cancelled"];
   for (const t of types) {
     source.addEventListener(t, (e) => {
       try {

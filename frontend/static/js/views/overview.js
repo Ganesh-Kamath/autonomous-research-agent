@@ -8,7 +8,12 @@ export async function renderOverview(container, navigate) {
     apiRequest("/api/browser/status"),
   ]);
 
-  const activeSessions = sessions.filter((s) => ["running", "started", "paused"].includes(s.status));
+  const stats = statusData.stats || {};
+  const totalSessions = stats.total_sessions ?? sessions.length;
+  const completedSessions = stats.completed_sessions ?? sessions.filter((s) => s.status === "completed").length;
+  const totalReports = stats.total_reports ?? reportsData.count;
+  const totalFindings = stats.total_findings ?? 0;
+  const totalEvidence = stats.total_evidence ?? 0;
   const authSources = (browserData.sources || []).filter((s) => s.is_authenticated || s.status === "accessible");
 
   container.innerHTML = `
@@ -35,15 +40,15 @@ export async function renderOverview(container, navigate) {
     <div class="grid-4">
       <div class="metric-box">
         <div class="metric-label">Research Sessions</div>
-        <div class="metric-value">${sessions.length}</div>
+        <div class="metric-value">${totalSessions} <span class="muted" style="font-size:12px;">(${completedSessions} done)</span></div>
       </div>
       <div class="metric-box">
-        <div class="metric-label">Active / Paused</div>
-        <div class="metric-value">${activeSessions.length}</div>
+        <div class="metric-label">Evidence / Findings</div>
+        <div class="metric-value">${totalEvidence} <span class="muted" style="font-size:12px;">/ ${totalFindings}</span></div>
       </div>
       <div class="metric-box">
         <div class="metric-label">Completed Reports</div>
-        <div class="metric-value">${reportsData.count}</div>
+        <div class="metric-value">${totalReports}</div>
       </div>
       <div class="metric-box">
         <div class="metric-label">Verified Sources</div>

@@ -58,34 +58,50 @@ export async function renderResults(container, navigate, params) {
 
     if (activeTab === "summary") {
       body.innerHTML = `
-        <div class="grid-3" style="margin-bottom:16px;">
+        <div class="grid-4" style="margin-bottom:16px;">
           <div class="metric-box"><div class="metric-label">Total Findings</div><div class="metric-value">${findings.length}</div></div>
           <div class="metric-box"><div class="metric-label">Multi-Source Verified</div><div class="metric-value">${verified.length}</div></div>
           <div class="metric-box"><div class="metric-label">Evidence Records</div><div class="metric-value">${evidence.length}</div></div>
+          <div class="metric-box"><div class="metric-label">Source Diversity</div><div class="metric-value">${platforms.length} platform(s)</div></div>
         </div>
         ${
           findings.length === 0
             ? `<div class="empty-state">No findings recorded yet for this session.</div>`
             : findings
                 .map(
-                  (f) => `<div class="metric-box" style="margin-bottom:12px;">
-                    <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-                      <strong>${esc(f.title)}</strong>
-                      <div style="display:flex; gap:6px;">
-                        <span class="badge">${esc(f.finding_type)}</span>
-                        <span class="badge info">confidence: ${Number(f.confidence_score).toFixed(2)}</span>
-                        ${statusBadge(f.is_verified ? "verified" : "unverified")}
+                  (f) => {
+                    const cf = f.confidence_factors || {};
+                    const cls = f.structured_data?.classification || (f.is_verified ? "verified_fact" : "unverified_claim");
+                    const contradictions = f.structured_data?.contradictions || [];
+                    return `<div class="metric-box" style="margin-bottom:12px;">
+                      <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                        <strong>${esc(f.title)}</strong>
+                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                          <span class="badge">${esc(f.finding_type)}</span>
+                          <span class="badge info">confidence: ${Number(f.confidence_score).toFixed(2)}</span>
+                          ${statusBadge(cls)}
+                        </div>
                       </div>
-                    </div>
-                    <p style="margin:8px 0; color:var(--text-secondary);">${esc(f.summary)}</p>
-                    ${
-                      (f.structured_data?.supporting_urls || []).length > 0
-                        ? `<div style="font-size:12px;"><strong>Sources:</strong> ${(f.structured_data.supporting_urls || [])
-                            .map((u) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`)
-                            .join(" &bull; ")}</div>`
-                        : ""
-                    }
-                  </div>`
+                      <p style="margin:8px 0; color:var(--text-secondary);">${esc(f.summary)}</p>
+                      ${
+                        cf.rationale
+                          ? `<div class="mono muted" style="font-size:11.5px; margin-bottom:6px;">Factors: quality=${Number(cf.source_quality || 0).toFixed(2)}, independence=${Number(cf.independence || 0).toFixed(2)}, corroboration=${Number(cf.corroboration || 0).toFixed(2)}, recency=${Number(cf.recency || 0).toFixed(2)} &mdash; ${esc(cf.rationale)}</div>`
+                          : ""
+                      }
+                      ${
+                        contradictions.length > 0
+                          ? `<div style="font-size:12px; color:var(--warn,#fbbf24); margin-bottom:6px;"><strong>Contradictions:</strong> ${contradictions.map((c) => esc(c)).join(" | ")}</div>`
+                          : ""
+                      }
+                      ${
+                        (f.structured_data?.supporting_urls || []).length > 0
+                          ? `<div style="font-size:12px;"><strong>Sources:</strong> ${(f.structured_data.supporting_urls || [])
+                              .map((u) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`)
+                              .join(" &bull; ")}</div>`
+                          : ""
+                      }
+                    </div>`;
+                  }
                 )
                 .join("")
         }

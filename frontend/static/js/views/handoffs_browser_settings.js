@@ -99,7 +99,7 @@ export async function renderBrowserAccess(container) {
 
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th>Source</th><th>Status</th><th>Auth Required</th><th>Last Checked</th><th>Detail</th></tr></thead>
+          <thead><tr><th>Source</th><th>Status</th><th>Auth Required</th><th>Last Checked</th><th>Detail</th><th>Login</th></tr></thead>
           <tbody>
             ${sources
               .map((s) => {
@@ -110,6 +110,7 @@ export async function renderBrowserAccess(container) {
                   <td>${s.requires_auth ? "Yes" : "Optional"}</td>
                   <td class="mono">${st && st.last_checked_at ? esc(st.last_checked_at.slice(0, 19).replace("T", " ")) : "Never"}</td>
                   <td class="muted" style="font-size:12px;">${esc(st ? st.detail : "Run Check All Sessions to verify.")}</td>
+                  <td><button class="btn btn-sm" data-login-source="${esc(s.key)}">Open Login</button></td>
                 </tr>`;
               })
               .join("")}
@@ -127,6 +128,20 @@ export async function renderBrowserAccess(container) {
     } catch (err) {
       showToast(`Setup failed: ${err.message}`);
     }
+  });
+  container.querySelectorAll("[data-login-source]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sourceKey = btn.getAttribute("data-login-source");
+      try {
+        const res = await apiRequest("/api/browser/setup", {
+          method: "POST",
+          body: JSON.stringify({ source_key: sourceKey }),
+        });
+        showToast(res.message || `Opened login for ${sourceKey}.`);
+      } catch (err) {
+        showToast(`Login launch failed: ${err.message}`);
+      }
+    });
   });
   document.getElementById("br-check-btn")?.addEventListener("click", async () => {
     showToast("Checking all 7 sources in headless mode...");
