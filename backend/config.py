@@ -77,10 +77,14 @@ class Settings(BaseSettings):
     sarvam_api_key: str = ""
     sarvam_model: str = ""
     sarvam_base_url: str = "https://api.sarvam.ai/v2"
+    sarvam_reasoning_effort: str = "low"
     sarvam_timeout_seconds: int = Field(default=45, ge=5, le=300)
     sarvam_max_retries: int = Field(default=2, ge=0, le=5)
     sarvam_reasoning_effort: Literal["none", "low", "medium", "high", "max"] = "none"
     sarvam_max_tokens: int = Field(default=2048, ge=256, le=16384)
+
+    # Optional external API tokens
+    github_token: str = ""
 
     # Optional external API tokens
     github_token: str = ""
@@ -122,6 +126,15 @@ class Settings(BaseSettings):
         if upper not in allowed:
             raise ValueError(f"LOG_LEVEL must be one of {sorted(allowed)}")
         return upper
+
+    @field_validator("sarvam_reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort(cls, v: str) -> str:
+        allowed = {"", "none", "low", "medium", "high", "max"}
+        lower = v.strip().lower()
+        if lower not in allowed:
+            raise ValueError(f"SARVAM_REASONING_EFFORT must be one of {sorted(allowed)}")
+        return lower
 
     def resolve_path(self, relative_or_path: str) -> Path:
         """Resolve a path relative to PROJECT_ROOT if not already absolute."""

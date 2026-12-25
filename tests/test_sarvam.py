@@ -125,7 +125,10 @@ async def test_sarvam_structured_output_validation_and_system_first() -> None:
     mock_client = _mock_httpx_client(post_mock)
 
     with patch("httpx.AsyncClient", return_value=mock_client):
-        plan = await svc.chat_structured([{"role": "user", "content": "plan"}], SamplePlan)
+        plan = await svc.chat_structured(
+            [{"role": "system", "content": "Be concise."}, {"role": "user", "content": "plan"}],
+            SamplePlan,
+        )
 
     assert plan.questions == ["Q1", "Q2"]
     sent_payload = post_mock.call_args.kwargs["json"]
@@ -138,9 +141,9 @@ async def test_sarvam_structured_output_validation_and_system_first() -> None:
 @pytest.mark.asyncio
 async def test_sarvam_structured_falls_back_to_reasoning_content_when_content_empty() -> None:
     svc = SarvamService(api_key="test-key", model="test-model", max_retries=0)
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.json.return_value = {
+    decision_resp = MagicMock()
+    decision_resp.status_code = 200
+    decision_resp.json.return_value = {
         "model": "test-model",
         "choices": [
             {

@@ -127,6 +127,8 @@ def validate_experiment_code(code: str) -> list[str]:
                 violations.append(f"Disallowed call: '{node.func.id}()'")
             elif isinstance(node.func, ast.Attribute) and node.func.attr in _FORBIDDEN_ATTR_CALLS:
                 violations.append(f"Disallowed attribute call: '.{node.func.attr}()'")
+        elif isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_ATTRS:
+            violations.append(f"Disallowed attribute access: '.{node.attr}'")
 
     return violations
 

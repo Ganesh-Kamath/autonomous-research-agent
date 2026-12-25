@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 
 
 class SarvamError(Exception):
@@ -51,6 +53,7 @@ class SarvamChatResponse(BaseModel):
     model: str
     usage: dict[str, Any] = Field(default_factory=dict)
     parsed_json: dict[str, Any] | None = None
+    reasoning_content: str = ""
 
 
 def _extract_and_repair_json(raw_text: str) -> Any:
@@ -224,6 +227,17 @@ class SarvamService:
             )
         return target_model
 
+    @staticmethod
+    def _parse_retry_after(headers: httpx.Headers, default_delay: float) -> float:
+        raw = headers.get("retry-after") or headers.get("Retry-After")
+        if not raw:
+            return default_delay
+        try:
+            parsed = float(raw.strip())
+            return max(0.5, min(parsed, 30.0))
+        except ValueError:
+            return default_delay
+
     async def chat(
         self,
         messages: list[dict[str, str]],
@@ -257,6 +271,7 @@ class SarvamService:
 
         client = self._get_client()
         last_exc: Exception | None = None
+        client = self._get_client()
         for attempt in range(self.max_retries + 1):
             try:
                 response = await client.post(endpoint, json=payload, headers=headers)
@@ -301,6 +316,7 @@ class SarvamService:
                     reasoning_content=reasoning_content,
                     model=data.get("model", target_model),
                     usage=data.get("usage") or {},
+                    reasoning_content=reasoning_content,
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
@@ -316,6 +332,75 @@ class SarvamService:
                 raise SarvamAPIError(f"Unexpected Sarvam client failure: {type(exc).__name__}: {exc}") from exc
 
         raise SarvamAPIError(f"Sarvam API request failed: {last_exc}")
+
+    @staticmethod
+    def _prepend_system_instruction(
+        messages: list[dict[str, str]],
+        instruction: str,
+    ) -> list[dict[str, str]]:
+        """Merge schema instruction into the leading system message or prepend one at index 0."""
+        copied = [dict(m) for m in messages]
+        if copied and copied[0].get("role") == "system":
+            copied[0]["content"] = f"{copied[0]['content'].rstrip()}\n\n{instruction}"
+            return copied
+        return [{"role": "system", "content": instruction}, *copied]
+
+    @staticmethod
+    def _extract_and_repair_json(raw_text: str) -> Any:
+        """Strip think blocks/code fences, extract JSON object/array, and repair trailing commas."""
+        cleaned = _THINK_TAG_RE.sub("", raw_text).strip()
+        cleaned = _CODE_FENCE_RE.sub("", cleaned).strip()
+        if not cleaned:
+            raise json.JSONDecodeError("Empty response content", cleaned, 0)
+
+        for candidate in (cleaned, _TRAILING_COMMA_RE.sub(r"\1", cleaned)):
+            try:
+                return json.loads(candidate)
+            except json.JSONDecodeError:
+                pass
+
+        # Extract first balanced JSON object or array
+        start_idx = None
+        open_ch = ""
+        close_ch = ""
+        for idx, ch in enumerate(cleaned):
+            if ch == "{":
+                start_idx, open_ch, close_ch = idx, "{", "}"
+                break
+            if ch == "[":
+                start_idx, open_ch, close_ch = idx, "[", "]"
+                break
+        if start_idx is None:
+            raise json.JSONDecodeError("No JSON object or array found", cleaned, 0)
+
+        depth = 0
+        in_str = False
+        escaped = False
+        end_idx = None
+        for idx in range(start_idx, len(cleaned)):
+            ch = cleaned[idx]
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and in_str:
+                escaped = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    end_idx = idx
+                    break
+
+        snippet = cleaned[start_idx : end_idx + 1] if end_idx is not None else cleaned[start_idx:]
+        repaired = _TRAILING_COMMA_RE.sub(r"\1", snippet)
+        return json.loads(repaired)
 
     async def chat_structured(
         self,
