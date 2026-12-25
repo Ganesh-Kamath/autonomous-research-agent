@@ -136,10 +136,17 @@ async def test_planning_evidence_dedup_verification_report_and_handoffs() -> Non
         pdf_bytes = ReportGenerator().export_pdf_bytes(report)
         assert pdf_bytes.startswith(b"%PDF-")
 
-        # Handoff generation for all 4 agents
+        # Handoff generation for all 4 agents (grounded, no hardcoded tech stack)
         handoffs = await HandoffGenerator().generate_all(db, session)
         assert {h.target_agent for h in handoffs} == {"developer", "ui_ux", "qa", "data"}
         assert all(h.schema_version == "1.0.0" for h in handoffs)
+        by_agent = {h.target_agent: h.payload_json for h in handoffs}
+        assert "Build a low-RAM autonomous research agent" in by_agent["developer"]["problem_definition"]
+        assert "sarvamai" not in by_agent["developer"]["dependencies"]
+        assert len(by_agent["developer"]["supporting_evidence"]) >= 1
+        assert len(by_agent["ui_ux"]["accessibility_considerations"]) >= 1
+        assert len(by_agent["qa"]["functional_acceptance_criteria"]) >= 1
+        assert len(by_agent["data"]["source_references"]) >= 1
 
     await close_db()
 
