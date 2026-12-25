@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from playwright.async_api import (
     BrowserContext,
+    Error as PlaywrightError,
     Page,
     Playwright,
     TimeoutError as PlaywrightTimeoutError,
@@ -23,15 +25,39 @@ from backend.utils.security import sanitize_untrusted_text
 
 logger = logging.getLogger(__name__)
 
-_CAPTCHA_MARKERS = (
+SOURCE_LOGIN_URLS: dict[str, str] = {
+    "google": "https://accounts.google.com/",
+    "youtube": "https://accounts.google.com/ServiceLogin?service=youtube",
+    "reddit": "https://www.reddit.com/login/",
+    "github": "https://github.com/login",
+    "linkedin": "https://www.linkedin.com/login",
+    "google_scholar": "https://scholar.google.com/",
+    "kaggle": "https://www.kaggle.com/account/login",
+}
+
+_BLOCKED_ANALYTICS_HOSTS = (
+    "google-analytics.com",
+    "googletagmanager.com",
+    "doubleclick.net",
+    "analytics.twitter.com",
+    "connect.facebook.net",
+)
+
+_CAPTCHA_VISIBLE_MARKERS = (
+    "verify you are human",
+    "i am not a robot",
+    "unusual traffic from your computer",
+    "detected unusual traffic",
+    "are you a robot",
+    "complete the security check",
+)
+
+_CAPTCHA_URL_MARKERS = (
+    "/sorry/",
     "recaptcha",
     "hcaptcha",
     "cf-turnstile",
-    "verify you are human",
-    "i am not a robot",
-    "unusual traffic",
-    "captcha",
-    "are you a robot",
+    "challenges.cloudflare.com",
 )
 
 _LOGIN_MARKERS = (
@@ -40,6 +66,7 @@ _LOGIN_MARKERS = (
     "/sign-in",
     "/authwall",
     "/uas/login",
+    "/checkpoint/",
     "accounts.google.com",
     "sign in to continue",
     "log in to continue",
@@ -111,6 +138,7 @@ class BrowserManager:
         self._tab_semaphore = asyncio.Semaphore(self.max_concurrent_tabs)
         self._lock = asyncio.Lock()
         self._setup_mode_active = False
+        self._last_used_monotonic: float = time.monotonic()
 
     @property
     def is_running(self) -> bool:
@@ -120,11 +148,41 @@ class BrowserManager:
     def is_setup_mode(self) -> bool:
         return self._setup_mode_active and self.is_running
 
+    def _on_context_closed(self) -> None:
+        """Handle manual browser closure or Chromium crash cleanly."""
+        logger.info("Browser context closed.")
+        self._context = None
+        self._setup_mode_active = False
+
+    async def _route_filter(self, route: Any) -> None:
+        """Block heavy/unnecessary media, images, fonts, and analytics in headless mode."""
+        try:
+            req = route.request
+            if req.resource_type in ("image", "media", "font"):
+                await route.abort()
+                return
+            url_lower = req.url.lower()
+            if any(host in url_lower for host in _BLOCKED_ANALYTICS_HOSTS):
+                await route.abort()
+                return
+            await route.continue_()
+        except Exception:
+            try:
+                await route.continue_()
+            except Exception:
+                pass
+
     async def start(self, headless: bool | None = None) -> None:
         """Start the persistent Chromium browser context if not already running."""
         async with self._lock:
             target_headless = self.headless if headless is None else headless
             if self._context is not None:
+                # Never allow headless background research to close an active setup window
+                if self._setup_mode_active and target_headless:
+                    raise RuntimeError(
+                        "Browser setup window is currently open for manual login. "
+                        "Close the setup browser before running headless research."
+                    )
                 if self._setup_mode_active != (not target_headless):
                     await self._stop_unlocked()
                 else:
@@ -133,7 +191,9 @@ class BrowserManager:
             self.profile_dir.mkdir(parents=True, exist_ok=True)
             self.download_dir.mkdir(parents=True, exist_ok=True)
 
-            self._playwright = await async_playwright().start()
+            if self._playwright is None:
+                self._playwright = await async_playwright().start()
+
             self._context = await self._playwright.chromium.launch_persistent_context(
                 user_data_dir=str(self.profile_dir),
                 headless=target_headless,
@@ -146,9 +206,13 @@ class BrowserManager:
                     "--no-default-browser-check",
                 ],
             )
+            self._context.on("close", lambda _ctx=None: self._on_context_closed())
             self._context.set_default_navigation_timeout(self.navigation_timeout_ms)
             self._context.set_default_timeout(self.action_timeout_ms)
+            if target_headless:
+                await self._context.route("**/*", self._route_filter)
             self._setup_mode_active = not target_headless
+            self._last_used_monotonic = time.monotonic()
             logger.info(
                 "Browser context started (headless=%s, profile=%s, max_tabs=%d)",
                 target_headless,
@@ -160,6 +224,19 @@ class BrowserManager:
         """Close the browser context and Playwright instance cleanly."""
         async with self._lock:
             await self._stop_unlocked()
+
+    async def stop_if_idle(self, max_idle_seconds: int = 300) -> bool:
+        """Shut down headless browser context after prolonged inactivity to save RAM."""
+        async with self._lock:
+            if (
+                self._context is not None
+                and not self._setup_mode_active
+                and (time.monotonic() - self._last_used_monotonic) >= max_idle_seconds
+            ):
+                logger.info("Stopping idle headless browser after %ds of inactivity.", max_idle_seconds)
+                await self._stop_unlocked()
+                return True
+        return False
 
     async def _stop_unlocked(self) -> None:
         if self._context is not None:
@@ -176,7 +253,11 @@ class BrowserManager:
             self._playwright = None
         self._setup_mode_active = False
 
-    async def launch_setup_session(self, urls: list[str] | None = None) -> dict[str, Any]:
+    async def launch_setup_session(
+        self,
+        urls: list[str] | None = None,
+        source_key: str | None = None,
+    ) -> dict[str, Any]:
         """
         Launch a visible (headed) Chromium window using the isolated profile
         so the user can manually sign in to authorised research sources.
@@ -185,13 +266,14 @@ class BrowserManager:
         assert self._context is not None
 
         opened_urls: list[str] = []
-        target_urls = urls or [
-            "https://www.google.com",
-            "https://github.com/login",
-            "https://www.reddit.com/login/",
-            "https://www.kaggle.com/account/login",
-            "https://www.linkedin.com/login",
-        ]
+        if source_key and source_key in SOURCE_LOGIN_URLS:
+            target_urls = [SOURCE_LOGIN_URLS[source_key]]
+        else:
+            target_urls = urls or [
+                SOURCE_LOGIN_URLS["google"],
+                SOURCE_LOGIN_URLS["github"],
+                SOURCE_LOGIN_URLS["reddit"],
+            ]
         # Respect hardware tab limit even in setup mode
         for url in target_urls[: self.max_concurrent_tabs]:
             page = await self._context.new_page()
@@ -215,17 +297,30 @@ class BrowserManager:
 
     @asynccontextmanager
     async def acquire_page(self, headless: bool | None = None) -> AsyncIterator[Page]:
-        """Acquire a bounded tab (semaphore-controlled) and close it on exit."""
+        """Acquire a bounded tab (semaphore-controlled), recovering once from TargetClosedError."""
         await self._tab_semaphore.acquire()
         page: Page | None = None
         try:
-            await self.start(headless=headless)
-            assert self._context is not None
-            page = await self._context.new_page()
+            try:
+                await self.start(headless=headless)
+                assert self._context is not None
+                page = await self._context.new_page()
+            except PlaywrightError as exc:
+                if "closed" in str(exc).lower():
+                    logger.warning("Browser context closed unexpectedly; restarting once.")
+                    await self.stop()
+                    await self.start(headless=headless)
+                    assert self._context is not None
+                    page = await self._context.new_page()
+                else:
+                    raise
+
             page.set_default_navigation_timeout(self.navigation_timeout_ms)
             page.set_default_timeout(self.action_timeout_ms)
+            self._last_used_monotonic = time.monotonic()
             yield page
         finally:
+            self._last_used_monotonic = time.monotonic()
             if page is not None:
                 try:
                     await page.close()
@@ -283,28 +378,59 @@ class BrowserManager:
         return NavigationResult(ok=False, url=url, final_url=page.url, error=last_error)
 
     async def detect_access_issues(self, page: Page, status_code: int | None = None) -> AccessIssue:
-        """Detect login walls, CAPTCHAs, or access restrictions without bypassing them."""
-        current_url = page.url.lower()
+        """Detect login walls, CAPTCHAs, or access restrictions using visible text, URL, and title."""
+        current_url = (getattr(page, "url", "") or "").lower()
+        title_text = ""
         try:
-            html_snippet = (await page.content())[:12000].lower()
+            raw_title = await page.title()
+            if isinstance(raw_title, str):
+                title_text = raw_title.lower()
         except Exception:
-            html_snippet = ""
+            pass
 
-        for marker in _CAPTCHA_MARKERS:
-            if marker in html_snippet or marker in current_url:
+        visible_text = ""
+        try:
+            raw_inner = await page.inner_text("body")
+            if isinstance(raw_inner, str):
+                visible_text = raw_inner[:10000].lower()
+        except Exception:
+            pass
+
+        html_snippet = ""
+        try:
+            raw_html = await page.content()
+            if isinstance(raw_html, str):
+                html_snippet = raw_html[:12000].lower()
+                if not visible_text:
+                    soup = BeautifulSoup(html_snippet, "lxml")
+                    for tag in soup(["script", "style", "noscript"]):
+                        tag.decompose()
+                    visible_text = soup.get_text(" ", strip=True).lower()
+        except Exception:
+            pass
+
+        for marker in _CAPTCHA_URL_MARKERS:
+            if marker in current_url or marker in title_text:
                 return AccessIssue(
                     captcha_detected=True,
                     reason=f"CAPTCHA or anti-bot verification detected ({marker}). Manual intervention required.",
                 )
 
-        if status_code in (401, 403, 429) or any(m in html_snippet for m in _RESTRICTED_MARKERS):
+        for marker in _CAPTCHA_VISIBLE_MARKERS:
+            if marker in visible_text or marker in title_text:
+                return AccessIssue(
+                    captcha_detected=True,
+                    reason=f"CAPTCHA or anti-bot verification detected ({marker}). Manual intervention required.",
+                )
+
+        if status_code in (401, 403, 429) or any(m in visible_text or m in title_text for m in _RESTRICTED_MARKERS):
             return AccessIssue(
                 restricted_access=True,
                 reason=f"Restricted access or rate limit detected (status={status_code}).",
             )
 
         for marker in _LOGIN_MARKERS:
-            if marker in current_url or (marker in html_snippet and "password" in html_snippet):
+            if marker in current_url or (marker in visible_text and "password" in html_snippet):
                 return AccessIssue(
                     login_required=True,
                     reason=f"Authentication required ({marker}). Please sign in via /api/browser/setup.",

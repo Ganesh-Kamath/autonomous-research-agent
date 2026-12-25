@@ -9,6 +9,46 @@ from backend.browser.manager import BrowserManager
 from backend.sources.base import BaseSourceAdapter, SourceSearchItem, SourceSearchResult
 
 
+def parse_kaggle_html(html: str, limit: int = 10) -> list[SourceSearchItem]:
+    """Extract Kaggle dataset titles, owners, URLs, and snippets from rendered HTML."""
+    soup = BeautifulSoup(html, "lxml")
+    items: list[SourceSearchItem] = []
+    seen: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"])
+        if not href.startswith("/datasets/"):
+            continue
+        clean_path = href.split("?")[0]
+        parts = [p for p in clean_path.strip("/").split("/") if p]
+        if len(parts) < 3:
+            continue
+        full_url = f"https://www.kaggle.com{clean_path}"
+        if full_url in seen:
+            continue
+        title = " ".join(a.get_text(" ", strip=True).split())
+        if not title:
+            continue
+        seen.add(full_url)
+        owner = parts[1]
+        container = a.find_parent("li") or a.find_parent("div")
+        snippet = ""
+        if container:
+            full_txt = " ".join(container.get_text(" ", strip=True).split())
+            snippet = full_txt.replace(title, "", 1).strip()[:300]
+        items.append(
+            SourceSearchItem(
+                title=title[:220],
+                url=full_url,
+                snippet=snippet or f"Kaggle dataset by {owner}",
+                source_key="kaggle",
+                metadata={"owner": owner, "slug": f"{owner}/{parts[2]}"},
+            )
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
 class KaggleAdapter(BaseSourceAdapter):
     key = "kaggle"
     name = "Kaggle"
@@ -16,7 +56,7 @@ class KaggleAdapter(BaseSourceAdapter):
     check_url = "https://www.kaggle.com/datasets"
     requires_auth = False
     rate_limit_seconds = 1.5
-    supports_official_api = True
+    supports_official_api = False
 
     def build_search_url(self, query: str, **kwargs: Any) -> str:
         section = kwargs.get("section", "datasets")
@@ -50,32 +90,13 @@ class KaggleAdapter(BaseSourceAdapter):
                     error=detail,
                 )
 
-            html = await page.content()
-            soup = BeautifulSoup(html, "lxml")
-            items: list[SourceSearchItem] = []
-            seen: set[str] = set()
-            for a in soup.find_all("a", href=True):
-                href = str(a["href"])
-                if not href.startswith("/datasets/"):
-                    continue
-                full_url = f"{self.base_url}{href.split('?')[0]}"
-                if full_url in seen:
-                    continue
-                title = " ".join(a.get_text(" ", strip=True).split())
-                if not title:
-                    continue
-                seen.add(full_url)
-                items.append(
-                    SourceSearchItem(
-                        title=title[:220],
-                        url=full_url,
-                        snippet="",
-                        source_key=self.key,
-                    )
-                )
-                if len(items) >= limit:
-                    break
+            try:
+                await page.wait_for_selector("a[href^='/datasets/']", timeout=5000)
+            except Exception:
+                pass
 
+            html = await page.content()
+            items = parse_kaggle_html(html, limit=limit)
             return SourceSearchResult(
                 ok=True,
                 source_key=self.key,

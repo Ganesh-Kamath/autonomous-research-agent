@@ -9,6 +9,35 @@ from backend.browser.manager import BrowserManager
 from backend.sources.base import BaseSourceAdapter, SourceSearchItem, SourceSearchResult
 
 
+def parse_google_scholar_html(html: str, fallback_url: str, limit: int = 10) -> list[SourceSearchItem]:
+    """Extract academic paper titles, authors/venues, snippets, and URLs from Google Scholar HTML."""
+    soup = BeautifulSoup(html, "lxml")
+    items: list[SourceSearchItem] = []
+    for block in soup.select("div.gs_ri"):
+        h3 = block.select_one("h3.gs_rt")
+        if not h3:
+            continue
+        a = h3.find("a", href=True)
+        title = " ".join(h3.get_text(" ", strip=True).split())
+        href = str(a["href"]) if a else fallback_url
+        meta_el = block.select_one("div.gs_a")
+        snippet_el = block.select_one("div.gs_rs")
+        items.append(
+            SourceSearchItem(
+                title=title[:260],
+                url=href,
+                snippet=" ".join(snippet_el.get_text(" ", strip=True).split())[:350] if snippet_el else "",
+                source_key="google_scholar",
+                metadata={
+                    "authors_venue": " ".join(meta_el.get_text(" ", strip=True).split()) if meta_el else ""
+                },
+            )
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
 class GoogleScholarAdapter(BaseSourceAdapter):
     key = "google_scholar"
     name = "Google Scholar"
@@ -38,6 +67,10 @@ class GoogleScholarAdapter(BaseSourceAdapter):
             nav = await browser.navigate(page, url)
             status, _, detail = self._classify_navigation_issue(nav)
             if not nav.ok:
+                # Primary open-access fallback via arXiv API when Scholar is CAPTCHA'd/blocked
+                arxiv_res = await self.search_arxiv(query, limit=min(limit, 10))
+                if arxiv_res.ok and arxiv_res.items:
+                    return arxiv_res
                 return SourceSearchResult(
                     ok=False,
                     source_key=self.key,
@@ -47,30 +80,11 @@ class GoogleScholarAdapter(BaseSourceAdapter):
                 )
 
             html = await page.content()
-            soup = BeautifulSoup(html, "lxml")
-            items: list[SourceSearchItem] = []
-            for block in soup.select("div.gs_ri"):
-                h3 = block.select_one("h3.gs_rt")
-                if not h3:
-                    continue
-                a = h3.find("a", href=True)
-                title = " ".join(h3.get_text(" ", strip=True).split())
-                href = str(a["href"]) if a else self.build_search_url(query)
-                meta_el = block.select_one("div.gs_a")
-                snippet_el = block.select_one("div.gs_rs")
-                items.append(
-                    SourceSearchItem(
-                        title=title[:260],
-                        url=href,
-                        snippet=" ".join(snippet_el.get_text(" ", strip=True).split())[:350] if snippet_el else "",
-                        source_key=self.key,
-                        metadata={
-                            "authors_venue": " ".join(meta_el.get_text(" ", strip=True).split()) if meta_el else ""
-                        },
-                    )
-                )
-                if len(items) >= limit:
-                    break
+            items = parse_google_scholar_html(html, fallback_url=url, limit=limit)
+            if not items:
+                arxiv_res = await self.search_arxiv(query, limit=min(limit, 10))
+                if arxiv_res.ok and arxiv_res.items:
+                    return arxiv_res
 
             return SourceSearchResult(
                 ok=True,

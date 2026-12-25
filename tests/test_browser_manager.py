@@ -42,3 +42,27 @@ async def test_detect_captcha_and_login_walls(tmp_path: Path) -> None:
     restricted_page.content = AsyncMock(return_value="<html><body>Access Denied</body></html>")
     restricted_issue = await manager.detect_access_issues(restricted_page, status_code=403)
     assert restricted_issue.restricted_access is True
+
+    # Normal page mentioning "captcha" in a script/docs should NOT trigger false-positive CAPTCHA block
+    docs_page = MagicMock()
+    docs_page.url = "https://example.com/docs"
+    docs_page.title = AsyncMock(return_value="Security Docs")
+    docs_page.inner_text = AsyncMock(return_value="This article explains how websites prevent abuse.")
+    docs_page.content = AsyncMock(return_value="<html><script>var recaptchaConfig = {};</script><body>This article explains how websites prevent abuse.</body></html>")
+    docs_issue = await manager.detect_access_issues(docs_page, status_code=200)
+    assert docs_issue.captcha_detected is False
+
+
+@pytest.mark.asyncio
+async def test_setup_mode_protected_from_headless_background_start(tmp_path: Path) -> None:
+    manager = BrowserManager(profile_dir=tmp_path / "p", download_dir=tmp_path / "d")
+    manager._context = MagicMock()
+    manager._setup_mode_active = True
+
+    with pytest.raises(RuntimeError, match="setup window is currently open"):
+        await manager.start(headless=True)
+
+    # Simulate user closing the window
+    manager._on_context_closed()
+    assert manager.is_running is False
+    assert manager.is_setup_mode is False

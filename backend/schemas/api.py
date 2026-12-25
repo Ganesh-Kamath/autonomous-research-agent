@@ -30,6 +30,10 @@ class BrowserSetupRequest(BaseModel):
         default=None,
         description="Optional list of login URLs to open in the visible setup browser.",
     )
+    source_key: str | None = Field(
+        default=None,
+        description="Optional single source key (e.g. 'github', 'reddit') to open its login URL.",
+    )
 
 
 class BrowserCheckRequest(BaseModel):

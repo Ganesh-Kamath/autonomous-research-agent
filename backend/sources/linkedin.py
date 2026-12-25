@@ -9,6 +9,42 @@ from backend.browser.manager import BrowserManager
 from backend.sources.base import BaseSourceAdapter, SourceSearchItem, SourceSearchResult
 
 
+def parse_linkedin_html(html: str, limit: int = 10) -> list[SourceSearchItem]:
+    """Extract visible LinkedIn search results when authenticated."""
+    soup = BeautifulSoup(html, "lxml")
+    items: list[SourceSearchItem] = []
+    seen: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"])
+        if not any(seg in href for seg in ("/in/", "/company/", "/posts/", "/pulse/")):
+            continue
+        full_url = href.split("?")[0]
+        if not full_url.startswith("http"):
+            full_url = f"https://www.linkedin.com{full_url}"
+        if full_url in seen:
+            continue
+        title = " ".join(a.get_text(" ", strip=True).split())
+        if not title:
+            continue
+        seen.add(full_url)
+        container = a.find_parent("li") or a.find_parent("div")
+        snippet = ""
+        if container:
+            full_txt = " ".join(container.get_text(" ", strip=True).split())
+            snippet = full_txt.replace(title, "", 1).strip()[:300]
+        items.append(
+            SourceSearchItem(
+                title=title[:220],
+                url=full_url,
+                snippet=snippet,
+                source_key="linkedin",
+            )
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
 class LinkedInAdapter(BaseSourceAdapter):
     key = "linkedin"
     name = "LinkedIn"
@@ -24,7 +60,7 @@ class LinkedInAdapter(BaseSourceAdapter):
 
     async def _detect_authenticated_session(self, page: Any) -> bool:
         url = page.url.lower()
-        if any(m in url for m in ("/login", "/authwall", "/uas/login", "/signup")):
+        if any(m in url for m in ("/login", "/authwall", "/uas/login", "/signup", "/checkpoint/")):
             return False
         try:
             html = (await page.content())[:15000].lower()
@@ -53,34 +89,13 @@ class LinkedInAdapter(BaseSourceAdapter):
                     error=detail,
                 )
 
-            html = await page.content()
-            soup = BeautifulSoup(html, "lxml")
-            items: list[SourceSearchItem] = []
-            seen: set[str] = set()
-            for a in soup.find_all("a", href=True):
-                href = str(a["href"])
-                if not any(seg in href for seg in ("/in/", "/company/", "/posts/", "/pulse/")):
-                    continue
-                full_url = href.split("?")[0]
-                if not full_url.startswith("http"):
-                    full_url = f"{self.base_url}{full_url}"
-                if full_url in seen:
-                    continue
-                title = " ".join(a.get_text(" ", strip=True).split())
-                if not title:
-                    continue
-                seen.add(full_url)
-                items.append(
-                    SourceSearchItem(
-                        title=title[:220],
-                        url=full_url,
-                        snippet="",
-                        source_key=self.key,
-                    )
-                )
-                if len(items) >= limit:
-                    break
+            try:
+                await page.wait_for_selector("main, .search-results-container", timeout=5000)
+            except Exception:
+                pass
 
+            html = await page.content()
+            items = parse_linkedin_html(html, limit=limit)
             return SourceSearchResult(
                 ok=True,
                 source_key=self.key,

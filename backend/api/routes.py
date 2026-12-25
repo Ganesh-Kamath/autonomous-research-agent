@@ -112,8 +112,9 @@ async def browser_setup(payload: BrowserSetupRequest | None = None) -> dict[str,
     """Launch a visible isolated Chromium window for manual login to authorised sources."""
     browser = get_browser_manager()
     urls = payload.urls if payload else None
+    source_key = payload.source_key if payload else None
     try:
-        return await browser.launch_setup_session(urls=urls)
+        return await browser.launch_setup_session(urls=urls, source_key=source_key)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

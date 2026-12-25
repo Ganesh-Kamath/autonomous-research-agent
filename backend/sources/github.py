@@ -92,6 +92,18 @@ class GitHubAdapter(BaseSourceAdapter):
                 access_status=status,
             )
 
+    def _api_headers(self, accept: str = "application/vnd.github+json") -> dict[str, str]:
+        from backend.config import get_settings
+
+        headers = {
+            "Accept": accept,
+            "User-Agent": "AutonomousResearchAgent/0.2",
+        }
+        token = get_settings().github_token.strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
     async def _search_via_api(self, query: str, limit: int = 10) -> SourceSearchResult | None:
         """Query GitHub's official public repository search API."""
         try:
@@ -99,8 +111,16 @@ class GitHubAdapter(BaseSourceAdapter):
                 resp = await client.get(
                     "https://api.github.com/search/repositories",
                     params={"q": query, "per_page": min(limit, 20)},
-                    headers={"Accept": "application/vnd.github+json"},
+                    headers=self._api_headers(),
                 )
+                if resp.status_code == 403 and resp.headers.get("X-RateLimit-Remaining") == "0":
+                    return SourceSearchResult(
+                        ok=False,
+                        source_key=self.key,
+                        query=query,
+                        access_status="rate_limited",
+                        error="GitHub API rate limit exceeded; configure GITHUB_TOKEN for higher limits.",
+                    )
                 if resp.status_code != 200:
                     return None
                 data = resp.json()
@@ -141,7 +161,7 @@ class GitHubAdapter(BaseSourceAdapter):
         async with httpx.AsyncClient(timeout=15.0) as client:
             repo_resp = await client.get(
                 f"https://api.github.com/repos/{slug}",
-                headers={"Accept": "application/vnd.github+json"},
+                headers=self._api_headers(),
             )
             if repo_resp.status_code != 200:
                 return {"ok": False, "status_code": repo_resp.status_code, "error": "Failed to fetch repository"}
@@ -162,35 +182,41 @@ class GitHubAdapter(BaseSourceAdapter):
             }
 
     async def investigate_repository_deep(self, owner_repo: str) -> dict[str, Any]:
-        """Inspect repository metadata, root structure, README excerpt, and latest release."""
+        """Inspect repository metadata, root structure, README excerpt, and latest release in parallel."""
+        import asyncio
+
         base_info = await self.investigate_repository(owner_repo)
         if not base_info.get("ok"):
             return base_info
 
         slug = base_info["full_name"]
         async with httpx.AsyncClient(timeout=15.0) as client:
-            headers = {"Accept": "application/vnd.github+json"}
-            contents_resp = await client.get(f"https://api.github.com/repos/{slug}/contents", headers=headers)
-            root_files: list[str] = []
-            if contents_resp.status_code == 200 and isinstance(contents_resp.json(), list):
-                root_files = [item.get("name", "") for item in contents_resp.json()[:40]]
-
-            readme_resp = await client.get(
-                f"https://api.github.com/repos/{slug}/readme",
-                headers={"Accept": "application/vnd.github.raw+json"},
+            headers = self._api_headers()
+            raw_headers = self._api_headers("application/vnd.github.raw+json")
+            contents_resp, readme_resp, releases_resp = await asyncio.gather(
+                client.get(f"https://api.github.com/repos/{slug}/contents", headers=headers),
+                client.get(f"https://api.github.com/repos/{slug}/readme", headers=raw_headers),
+                client.get(f"https://api.github.com/repos/{slug}/releases", params={"per_page": 3}, headers=headers),
+                return_exceptions=True,
             )
-            readme_excerpt = readme_resp.text[:3500] if readme_resp.status_code == 200 else ""
 
-            releases_resp = await client.get(
-                f"https://api.github.com/repos/{slug}/releases",
-                params={"per_page": 3},
-                headers=headers,
-            )
-            releases = []
-            if releases_resp.status_code == 200 and isinstance(releases_resp.json(), list):
+        root_files: list[str] = []
+        if not isinstance(contents_resp, BaseException) and contents_resp.status_code == 200:
+            c_json = contents_resp.json()
+            if isinstance(c_json, list):
+                root_files = [item.get("name", "") for item in c_json[:40]]
+
+        readme_excerpt = ""
+        if not isinstance(readme_resp, BaseException) and readme_resp.status_code == 200:
+            readme_excerpt = readme_resp.text[:3500]
+
+        releases: list[dict[str, Any]] = []
+        if not isinstance(releases_resp, BaseException) and releases_resp.status_code == 200:
+            r_json = releases_resp.json()
+            if isinstance(r_json, list):
                 releases = [
                     {"tag": r.get("tag_name"), "name": r.get("name"), "published_at": r.get("published_at")}
-                    for r in releases_resp.json()[:3]
+                    for r in r_json[:3]
                 ]
 
         base_info["root_files"] = root_files
