@@ -1,10 +1,59 @@
-"""Evidence capture, hashing, and verification helpers."""
+"""Evidence capture, hashing, URL normalization, and verification helpers."""
 
 import hashlib
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from backend.models.research import EvidenceRecord
 from backend.utils.security import sanitize_untrusted_text
+
+_TRACKING_PARAMS = {
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "fbclid",
+    "gclid",
+    "mc_cid",
+    "mc_eid",
+    "ref",
+    "ref_src",
+    "si",
+    "feature",
+}
+
+
+def normalize_url(url: str) -> str:
+    """Normalize URL by stripping fragments, tracking query parameters, and trailing slashes."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/") or "/"
+    filtered_qs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k.lower() not in _TRACKING_PARAMS and not k.lower().startswith("utm_")
+    ]
+    query = urlencode(sorted(filtered_qs), doseq=True)
+    return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def extract_root_domain(url: str) -> str:
+    """Extract normalized root domain (e.g. 'github.com' from 'https://www.github.com/org/repo')."""
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    parts = host.split(".")
+    if len(parts) >= 2:
+        return ".".join(parts[-2:])
+    return host or "unknown"
 
 
 def compute_content_hash(content: str) -> str:
@@ -26,7 +75,7 @@ def build_evidence_record(
         meta["injection_warnings"] = warnings
     return EvidenceRecord(
         session_id=session_id,
-        url=url,
+        url=normalize_url(url),
         title=title[:512],
         excerpt=cleaned,
         content_hash=compute_content_hash(cleaned),

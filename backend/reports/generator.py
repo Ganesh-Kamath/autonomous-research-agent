@@ -116,14 +116,26 @@ class ReportGenerator:
             lines.append("*No decomposed questions recorded.*")
 
         lines.extend(["", "## 5. Key Findings"])
+        contradictions_list: list[str] = []
         if findings:
             for f in findings:
-                badge = "VERIFIED" if f.is_verified else "UNVERIFIED/PRELIMINARY"
+                sdata = f.structured_data or {}
+                classification = sdata.get("classification")
+                if classification == "conflicting_evidence":
+                    badge = "CONFLICTING EVIDENCE"
+                elif classification == "community_opinion":
+                    badge = "COMMUNITY OPINION"
+                elif f.is_verified:
+                    badge = "VERIFIED FACT"
+                else:
+                    badge = "UNVERIFIED CLAIM"
                 lines.append(f"### {f.title} [{badge} | confidence={f.confidence_score:.2f}]")
                 lines.append(f.summary)
-                urls = (f.structured_data or {}).get("supporting_urls", [])
+                urls = sdata.get("supporting_urls", [])
                 if urls:
                     lines.append("- **Sources:** " + ", ".join(urls))
+                for c in sdata.get("contradictions", []):
+                    contradictions_list.append(f"**{f.title}**: {c}")
                 lines.append("")
         else:
             lines.append("*Insufficient evidence collected to produce verified findings.*")
@@ -146,14 +158,21 @@ class ReportGenerator:
                 for item in items:
                     lines.append(f"- **{item.title}**: {item.summary}")
 
-        lines.extend(["", "## 13. Identified Gaps & Limitations"])
+        lines.extend(["", "## 13. Contradictions & Conflicting Evidence"])
+        if contradictions_list:
+            for c in dict.fromkeys(contradictions_list):
+                lines.append(f"- {c}")
+        else:
+            lines.append("- No direct contradictions detected across collected sources.")
+
+        lines.extend(["", "## 14. Identified Gaps & Limitations"])
         if gaps:
             for g in dict.fromkeys(gaps):
                 lines.append(f"- {g}")
         else:
             lines.append("- Explicit evidence gaps were not flagged or evidence is still preliminary.")
 
-        lines.extend(["", "## 14. Source Bibliography"])
+        lines.extend(["", "## 15. Source Bibliography"])
         if evidences:
             for idx, ev in enumerate(evidences, 1):
                 lines.append(f"{idx}. [{ev.title or ev.url}]({ev.url}) — `{ev.source_platform}` ({ev.evidence_type})")

@@ -12,14 +12,16 @@ from backend.sources.github import GitHubAdapter
 from backend.sources.registry import get_source_registry
 from backend.sources.youtube import YouTubeAdapter
 from backend.tools.base import BaseTool
-from backend.utils.security import sanitize_untrusted_text, wrap_untrusted_content
+from backend.utils.security import (
+    resolve_safe_local_path,
+    sanitize_untrusted_text,
+    validate_public_http_url,
+    wrap_untrusted_content,
+)
 
 
 def _validate_http_url(url: str) -> str:
-    cleaned = url.strip()
-    if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
-        raise ValueError("URL must start with http:// or https://")
-    return cleaned
+    return validate_public_http_url(url)
 
 
 # --- 1. web_search ---
@@ -230,15 +232,24 @@ class ReadPdfTool(BaseTool[ReadPdfInput]):
         target = params.url_or_path.strip()
         pdf_bytes: bytes
         if target.startswith(("http://", "https://")):
-            async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-                resp = await client.get(target)
-                resp.raise_for_status()
-                pdf_bytes = resp.content
+            current_url = validate_public_http_url(target)
+            async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
+                for _ in range(5):
+                    resp = await client.get(current_url)
+                    if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                        from urllib.parse import urljoin
+
+                        next_url = urljoin(current_url, resp.headers["location"])
+                        current_url = validate_public_http_url(next_url)
+                        continue
+                    resp.raise_for_status()
+                    pdf_bytes = resp.content
+                    break
+                else:
+                    raise ValueError("Too many redirects while fetching PDF.")
         else:
             settings = get_settings()
-            p = Path(target)
-            if not p.is_absolute():
-                p = settings.resolve_path(target)
+            p = resolve_safe_local_path(target, settings.resolved_browser_download_dir)
             if not p.exists() or not p.is_file():
                 raise FileNotFoundError(f"PDF file not found: {target}")
             pdf_bytes = p.read_bytes()
@@ -415,9 +426,7 @@ class InspectDatasetCsvTool(BaseTool[InspectDatasetCsvInput]):
         import pandas as pd
 
         settings = get_settings()
-        p = Path(params.file_path)
-        if not p.is_absolute():
-            p = settings.resolve_path(params.file_path)
+        p = resolve_safe_local_path(params.file_path, settings.resolved_browser_download_dir)
         if not p.exists() or not p.is_file():
             raise FileNotFoundError(f"Dataset file not found: {params.file_path}")
         max_bytes = settings.kaggle_max_download_mb * 1024 * 1024

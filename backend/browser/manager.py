@@ -240,7 +240,14 @@ class BrowserManager:
         wait_until: str = "domcontentloaded",
         retries: int = 1,
     ) -> NavigationResult:
-        """Navigate to URL with bounded retries and access-issue detection."""
+        """Navigate to URL with bounded retries, SSRF validation, and access-issue detection."""
+        from backend.utils.security import validate_public_http_url
+
+        try:
+            url = validate_public_http_url(url)
+        except ValueError as exc:
+            return NavigationResult(ok=False, url=url, final_url="", error=f"SSRF blocked: {exc}")
+
         last_error: str | None = None
         for attempt in range(retries + 1):
             try:
@@ -249,6 +256,8 @@ class BrowserManager:
                     wait_until=wait_until,  # type: ignore[arg-type]
                     timeout=self.navigation_timeout_ms,
                 )
+                if page.url and page.url.startswith(("http://", "https://")):
+                    validate_public_http_url(page.url)
                 status_code = response.status if response else None
                 title = await page.title()
                 issue = await self.detect_access_issues(page, status_code=status_code)
