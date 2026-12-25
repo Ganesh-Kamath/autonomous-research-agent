@@ -16,7 +16,7 @@ def test_sqlite_fallback_mode_by_default() -> None:
 def test_neon_url_normalization(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(
         "DATABASE_URL",
-        "postgresql://user:pass@ep-demo.us-east-2.aws.neon.tech/neondb?sslmode=require",
+        "postgresql://user:pass@ep-demo.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
     )
     get_settings.cache_clear()
     settings = get_settings()
@@ -24,6 +24,7 @@ def test_neon_url_normalization(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.db_mode == "neon_postgres"
     assert settings.effective_database_url.startswith("postgresql+asyncpg://")
     assert "ssl=require" in settings.effective_database_url
+    assert "channel_binding" not in settings.effective_database_url
     assert settings.sync_database_url.startswith("postgresql+psycopg2://")
     assert "sslmode=require" in settings.sync_database_url
 

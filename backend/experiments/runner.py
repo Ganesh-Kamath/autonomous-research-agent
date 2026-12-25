@@ -30,7 +30,37 @@ _ALLOWED_MODULES = {
     "np",
 }
 
-_FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "input", "breakpoint"}
+_FORBIDDEN_CALLS = {
+    "eval",
+    "exec",
+    "compile",
+    "__import__",
+    "input",
+    "breakpoint",
+    "open",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "dir",
+}
+
+_FORBIDDEN_ATTRS = {
+    "system",
+    "popen",
+    "spawn",
+    "rmtree",
+    "__subclasses__",
+    "__class__",
+    "__globals__",
+    "__builtins__",
+    "__dict__",
+    "__mro__",
+    "__bases__",
+    "__code__",
+}
 
 
 class ExperimentResult(BaseModel):
@@ -70,8 +100,10 @@ def validate_experiment_code(code: str) -> list[str]:
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in _FORBIDDEN_CALLS:
                 violations.append(f"Disallowed call: '{node.func.id}()'")
-            elif isinstance(node.func, ast.Attribute) and node.func.attr in {"system", "popen", "spawn", "rmtree"}:
+            elif isinstance(node.func, ast.Attribute) and node.func.attr in _FORBIDDEN_ATTRS:
                 violations.append(f"Disallowed attribute call: '.{node.func.attr}()'")
+        elif isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_ATTRS:
+            violations.append(f"Disallowed attribute access: '.{node.attr}'")
 
     return violations
 

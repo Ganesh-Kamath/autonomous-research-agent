@@ -51,14 +51,14 @@ def upgrade() -> None:
 
     with op.batch_alter_table('evidence_records', schema=None) as batch_op:
         batch_op.add_column(sa.Column('question_id', sa.Uuid(), nullable=True))
-        batch_op.add_column(sa.Column('source_platform', sa.String(length=64), nullable=False))
-        batch_op.add_column(sa.Column('evidence_type', sa.String(length=64), nullable=False))
-        batch_op.add_column(sa.Column('reliability_score', sa.Float(), nullable=False))
+        batch_op.add_column(sa.Column('source_platform', sa.String(length=64), nullable=False, server_default=sa.text("'unknown'")))
+        batch_op.add_column(sa.Column('evidence_type', sa.String(length=64), nullable=False, server_default=sa.text("'webpage'")))
+        batch_op.add_column(sa.Column('reliability_score', sa.Float(), nullable=False, server_default=sa.text("0.5")))
         batch_op.create_foreign_key('fk_evidence_records_question_id', 'research_questions', ['question_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('research_findings', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('is_verified', sa.Boolean(), nullable=False))
-        batch_op.add_column(sa.Column('confidence_factors_json', sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), 'postgresql'), nullable=False))
+        batch_op.add_column(sa.Column('is_verified', sa.Boolean(), nullable=False, server_default=sa.false()))
+        batch_op.add_column(sa.Column('confidence_factors_json', sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), 'postgresql'), nullable=False, server_default=sa.text("'{}'")))
 
     # ### end Alembic commands ###
 
